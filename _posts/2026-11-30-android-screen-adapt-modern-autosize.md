@@ -1,6 +1,6 @@
 ---
 layout: post
-title: "从全局缓存到当前 Window 单引擎：AndroidScreenAdapt 的屏幕适配重构"
+title: "AndroidScreenAdapt：面向折叠屏、多窗口与 Android 14+ 的屏幕适配库"
 date: 2026-11-30 17:00:00 +0800
 categories: [技术, Android]
 tags: [Android, Kotlin, 屏幕适配, 折叠屏, 开源]
