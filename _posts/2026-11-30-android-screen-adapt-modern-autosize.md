@@ -4,14 +4,14 @@ title: "AndroidScreenAdapt：面向折叠屏、多窗口与 Android 14+ 的屏�
 date: 2026-11-30 17:00:00 +0800
 categories: [技术, Android]
 tags: [Android, Kotlin, 屏幕适配, 折叠屏, 开源]
-description: "字节跳动当年提出的 DisplayMetrics 屏幕适配公式在直板机时代成了事实标准，但以 AndroidAutoSize 为代表的传统全局缓存实现，在折叠屏、平行视界、分屏与 Android 14+ 非线性字体放大下容易产生密度残留与旋转竞态。AndroidScreenAdapt 保留动态 DisplayMetrics 单引擎公式，以当前 Window 为唯一事实来源，并结合仅锁 fontScale 的局部 Context 与 Compose LocalDensity 隔离收口多形态适配。"
+description: "字节跳动当年提出的 DisplayMetrics 屏幕适配公式在直板机时代成了事实标准，但以 AndroidAutoSize 为代表的传统全局缓存实现，在折叠屏、平行视界、分屏与 Android 14+ 非线性字体放大下容易产生密度残留与旋转竞态。AndroidScreenAdapt 保留动态 DisplayMetrics 适配公式，以当前 Window 为唯一事实来源，并结合仅锁 fontScale 的局部 Context 与 Compose LocalDensity 隔离收口多形态适配。"
 ---
 
 在 Android 开发里，基于「字节跳动屏幕适配方案」（最早由今日头条团队分享、后来以 `AndroidAutoSize` 为代表广泛普及）改写 `DisplayMetrics.density` 的做法，已经是大家最熟知的屏幕适配方案：用当前屏幕像素除以设计稿 `dp` 算出目标 `density`，再同步调整 `densityDpi` 和 `scaledDensity`。
 
 这套公式本身并没有过时，真正撑不住的是当年实现这套方案时的工程假设——单窗口直板机、进程级静态缓存屏幕宽高、靠 `ContentProvider` 自动初始化，以及认为改了 `scaledDensity` 就能线性控制 `sp`。一旦把应用放到折叠屏展开、华为平行视界、分屏小窗、Android 14+ 非线性字体放大以及 View 与 Jetpack Compose 混排的环境里，旧实现的局限就会集中暴露：横竖屏切换时密度计算与窗口尺寸不同步、配置变更或部分系统行为会重置 `DisplayMetrics`、关闭系统字体缩放后在 Android 14+ 上依然被非线性放大穿透。
 
-[AndroidScreenAdapt](https://github.com/donglua/AndroidScreenAdapt) 是基于字节跳动方案思路与这些工程问题重构出的开源屏幕适配库（Maven 坐标为 `io.github.donglua.adapt:autosize:0.2.0`，支持 Android 6.0 / API 23 及以上）。它的核心判断是：**现代 Android 屏幕适配不需要推翻 `DisplayMetrics` 动态改写公式，但必须拿掉进程级共享宽高缓存，也不宜在 `attachBaseContext` 里暴力改写 `Configuration.densityDpi`；更稳妥的做法，是以当前 `Window` 为唯一事实来源的动态 `DisplayMetrics` 单引擎为基础，再把「仅锁 `fontScale` 的 `Context` 包装」和「Compose `LocalDensity` 局部接管」作为可控的隔离补充。**
+[AndroidScreenAdapt](https://github.com/donglua/AndroidScreenAdapt) 是基于字节跳动方案思路与这些工程问题重构出的开源屏幕适配库（Maven 坐标为 `io.github.donglua.adapt:autosize:0.2.0`，支持 Android 6.0 / API 23 及以上）。它的核心判断是：**现代 Android 屏幕适配不需要推翻 `DisplayMetrics` 动态改写公式，但必须拿掉进程级共享宽高缓存，也不宜在 `attachBaseContext` 里暴力改写 `Configuration.densityDpi`；更稳妥的做法，是以当前 `Window` 为唯一事实来源，用一套统一的动态 `DisplayMetrics` 机制管理密度，再把「仅锁 `fontScale` 的 `Context` 包装」和「Compose `LocalDensity` 局部接管」作为可控的隔离补充。**
 
 ## 为什么不直接用 attachBaseContext 改全局 densityDpi
 
@@ -21,14 +21,14 @@ description: "字节跳动当年提出的 DisplayMetrics 屏幕适配公式在�
 2. **`attachBaseContext` 阶段尚无真实 `Window` 尺寸。** Activity 在执行 `attachBaseContext` 时还未关联到窗口，分屏、自由小窗以及折叠屏动态拖拽场景下都拿不到真实可用宽高，而且窗口大小在运行时变化时也不会重新走回 `attachBaseContext`。
 3. **全量覆盖 `Configuration` 存在兼容风险。** 在 `attachBaseContext` 中修改整套 `Configuration`，容易与 `AppCompatDelegate` 的深色模式（`uiMode`）、应用内语言切换以及部分机型 `WebView` 的资源加载产生冲突。
 
-因此，AndroidScreenAdapt 没有把适配逻辑搬进 `attachBaseContext`，而是保留 `DisplayMetrics` 单引擎统一协调，只从 `Context` 隔离路线中吸收两项边界清楚的能力：
+因此，AndroidScreenAdapt 没有把适配逻辑搬进 `attachBaseContext`，而是保留一套统一的动态 `DisplayMetrics` 机制来协调各页面密度，只从 `Context` 隔离路线中吸收两项边界清楚的能力：
 
 - **仅锁定 `fontScale`**：`ScreenAdapt.wrapContext` 与 `ScreenAdapt.applyOverrideConfiguration` 会构造一个只设置 `fontScale` 的空增量 `Configuration`（当启用 `excludeFontScale` 或 `privateFontScale` 时固定为 `1.0f`），绝不触碰 `densityDpi`、`uiMode` 或窗口尺寸。这样既避免资源分桶漂移，又能从系统源头关闭 Android 14+ 的非线性 `FontScaleConverter`，让 `sp` 继续按 `DisplayMetrics.scaledDensity` 线性计算。
 - **Compose 局部接管 `LocalDensity`**：核心库不引入 Compose 运行时依赖，只暴露只读计算接口 `ScreenAdapt.resolveTargetMetrics`，由 Compose 页面自行通过 `CompositionLocalProvider(LocalDensity provides ...)` 接管密度与字体缩放。
 
-## 单引擎如何处理窗口变化、旋转竞态与多窗口隔离
+## 核心设计：窗口变化、旋转竞态与多窗口隔离
 
-为了把计算逻辑和 Android 生命周期拆开，项目在发布模块 `:autosize` 中划分为两层：`cn.jingzhuan.adapt.autosize.core` 是纯 JVM 计算包（由 Gradle 任务 `verifyCoreIsolation` 强制检查不得导入 `android.*` 与 `androidx.*`），负责公式计算与状态协调；`cn.jingzhuan.adapt.autosize.engine` 则是统一生命周期与事件驱动的运行时引擎。
+为了把计算逻辑和 Android 生命周期拆开，项目在发布模块 `:autosize` 中划分为两层：`cn.jingzhuan.adapt.autosize.core` 是纯 JVM 计算包（由 Gradle 任务 `verifyCoreIsolation` 强制检查不得导入 `android.*` 与 `androidx.*`），负责公式计算与状态协调；`cn.jingzhuan.adapt.autosize.engine` 则是基于生命周期与事件回调的运行时协调层（`ScreenAdaptEngine`）。
 
 ```mermaid
 flowchart TD
@@ -43,19 +43,19 @@ flowchart TD
 
 ### 以当前 Window 作为唯一事实来源
 
-旧版方案的典型问题之一，是把屏幕宽高缓存在进程级静态变量中。只要横屏页面拉起一个配置了 `android:configChanges` 的竖屏页，或者用户开启了分屏与平行视界，旧缓存就会把错误宽高带进新页面。
+旧版方案的典型问题之一，是把屏幕宽高缓存在进程级静态变量中。一旦页面发生跨方向跳转、不重建旋转，或者用户开启了分屏与平行视界，全局缓存里的旧宽高就会被带进新窗口。
 
-AndroidScreenAdapt 移除了全局共享宽高缓存，每次适配都通过 `WindowBoundsResolver` 获取目标 `Activity` 的当前窗口边界：在 API 30 及以上读取 `windowManager.currentWindowMetrics`，扣除导航栏与刘海挖孔区域（`WindowInsets.Type.navigationBars() or WindowInsets.Type.displayCutout()`）；在低版本回退到 `Display#getMetrics`；需要判断物理屏幕时再读取 `ScreenMetrics.getRealDisplaySize`。同时，引擎不再通过 `AndroidManifest.xml` 注册 `InitProvider`（由 `verifyAarPackaging` 任务校验打包产物不含 `<provider>`），初始化完全交由宿主显式调用 `ScreenAdapt.init`。
+AndroidScreenAdapt 移除了全局共享宽高缓存，每次适配都通过 `WindowBoundsResolver` 获取目标 `Activity` 的当前窗口边界：在 API 30 及以上读取 `windowManager.currentWindowMetrics`，扣除导航栏与刘海挖孔区域（`WindowInsets.Type.navigationBars() or WindowInsets.Type.displayCutout()`）；在低版本回退到 `Display#getMetrics`；需要判断物理屏幕时再读取 `ScreenMetrics.getRealDisplaySize`。同时，库不再通过 `AndroidManifest.xml` 注册 `InitProvider`（由 `verifyAarPackaging` 任务校验打包产物不含 `<provider>`），初始化完全交由宿主显式调用 `ScreenAdapt.init`。
 
 ### 旋转竞态的 DEFERRED 延后与 ResumeCoordinator
 
 在支持不重建切换方向的页面或跨方向跳转瞬间，系统经常出现状态不同步：`requestedOrientation` 或 `Configuration.orientation` 已经变成竖屏，但 `WindowMetrics` 返回的依然是横屏的 `widthPx > heightPx`。如果此时直接套用公式，竖屏页面会按横屏像素算出一套过大的 `density`。
 
-`AdaptCalculator` 在非多窗口模式下会校验期望方向与窗口宽高比是否冲突。一旦发生冲突且未强制应用，计算结果会返回 `AdaptStatus.DEFERRED`，暂时跳过写入；随后当 `OnGlobalLayout` 回调观察到窗口宽高与方向恢复一致时，再重新触发计算。若窗口在 `onResume` 后的布局回调中仍处于异常态且标记了 `resumeFallbackPending`，引擎则会以 `forceApplyOnConflict = true` 归一化宽高后执行保底写入，并请求 `decorView.requestLayout()`，避免页面停留在旧密度下。
+`AdaptCalculator` 在非多窗口模式下会校验期望方向与窗口宽高比是否冲突。一旦发生冲突且未强制应用，计算结果会返回 `AdaptStatus.DEFERRED`，暂时跳过写入；随后当 `OnGlobalLayout` 回调观察到窗口宽高与方向恢复一致时，再重新触发计算。同时，`ResumeCoordinator` 约束了 `onResume` 时的执行顺序：页面回到前台时先刷新当前窗口边界，若尺寸发生变化则立刻重算；若仍处于 `DEFERRED` 则标记 `resumeFallbackPending`，待后续布局回调仍未收敛时以 `forceApplyOnConflict = true` 归一化宽高后执行保底写入并请求 `decorView.requestLayout()`；只有窗口未变且满足前台同步条件时，才会把已缓存的结果同步到前台。
 
 ### 前台安全同步 Application 与严格的 Native 语义
 
-多页面、多窗口共存时，是否同步修改 `Application.resources.displayMetrics` 是一个容易引发互相覆盖的环节。AndroidScreenAdapt 通过 `canSyncApplication` 收紧了同步条件：当页面处于原生模式、处于多窗口/受限窗口（`isInMultiWindowMode` 或窗口长短边任一小于物理对应边的 `85%`），或者后台已有其他处于 `Resumed` 状态的 `Activity` 时，禁止回写 `Application`，只在独立创建或单个前台常规窗口时同步。
+多页面、多窗口共存时，是否同步修改 `Application.resources.displayMetrics` 是一个容易引发互相覆盖的环节。AndroidScreenAdapt 通过 `canSyncApplication` 收紧了同步条件：当页面处于原生模式、处于多窗口/受限窗口（`isInMultiWindowMode` 或窗口长短边任一小于物理对应边的 `85%`），或者页面尚未进入前台而已有其他 `Activity` 处于 `Resumed` 状态时，禁止回写 `Application`；只在常规单窗口已进入前台，或首次创建且当前无其他前台 `Activity` 时同步。
 
 同时，库把「退出适配」和「保持现状」拆成了两个语义明确的指令：
 
@@ -137,7 +137,7 @@ class ComposePageActivity : ComponentActivity(), NoAdapt {
 
 ### 折叠屏、阔折叠与平行视界的策略分档
 
-当应用运行在折叠屏、阔折叠、平板或平行视界设备时，单靠全局 `Width(375f)` 会出现两类典型失效：矮胖外屏高度被压扁，以及高 PPI 阔折叠内屏因短边超过 `1500px` 而误落入平板档导致字号骤降。在 `strategy` 回调执行前，引擎已经刷新好当前窗口信息，策略中可以直接读取 `ScreenAdapt.getWindowInfo(activity)`、`ScreenAdapt.getNativeDensity(activity)` 以及不会被本库改写的原生 `smallestScreenWidthDp` 来做分档：
+当应用运行在折叠屏、阔折叠、平板或平行视界设备时，单靠全局 `Width(375f)` 会出现两类典型失效：矮胖外屏高度被压扁，以及高 PPI 阔折叠内屏因短边超过 `1500px` 而误落入平板档导致字号骤降。在 `strategy` 回调执行前，`ScreenAdapt` 已经刷新好当前窗口信息，策略中可以直接读取 `ScreenAdapt.getWindowInfo(activity)`、`ScreenAdapt.getNativeDensity(activity)` 以及不会被本库改写的原生 `smallestScreenWidthDp` 来做分档：
 
 ```kotlin
 ScreenAdapt.init(this) {
@@ -199,12 +199,12 @@ ScreenAdapt.init(this) {
 
 - **平行视界下 `isInMultiWindowMode` 可能仍为 `false`**：因此判断子窗口 `isSubWindow` 时，除了 `info.inMultiWindow`，还需要同时检查窗口短边或长边是否低于物理对应边的 `85%`（`AdaptCalculator.isWindowConstrained` 内部也采用相同的 `0.85f` 比例作为多窗口约束判定）。
 - **短屏保护不套用在子窗口上**：上下分屏或自由小窗的高度变矮时，窗口宽度未必缩窄；若对 `isSubWindow` 套用短屏保护，反而会错误放大设计宽度并拉低 `density`。
-- **不重建切换需要声明 `configChanges`**：如果希望折叠展开、平行视界或旋转时不重建 `Activity`，需要在 `AndroidManifest.xml` 为对应页面配置 `android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout"`，引擎会在配置和布局变更时按新窗口重算密度。
+- **不重建切换需要声明 `configChanges`**：如果希望折叠展开、平行视界或旋转时不重建 `Activity`，需要在 `AndroidManifest.xml` 为对应页面配置 `android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout"`，`ScreenAdapt` 会在配置和布局变更时按新窗口重算密度。
 
-另外，策略优先级从高到低依次为：`cancelTargets > customTargets > NoAdapt > AdaptTarget > AdaptStrategy > 全局默认`。当 `customFragment` 开启时，引擎还会自动监听 AndroidX `Fragment` 生命周期，支持 `Fragment` 级别的 `AdaptTarget` 或 `NoAdapt` 覆盖，并在其销毁后恢复宿主 `Activity` 的配置。
+另外，策略优先级从高到低依次为：`cancelTargets > customTargets > NoAdapt > AdaptTarget > AdaptStrategy > 全局默认`。当 `customFragment` 开启时，`ScreenAdapt` 还会自动监听 AndroidX `Fragment` 生命周期，支持 `Fragment` 级别的 `AdaptTarget` 或 `NoAdapt` 覆盖，并在其销毁后恢复宿主 `Activity` 的配置。
 
 ## 总结
 
-字节跳动提出的 `DisplayMetrics` 动态适配公式在今天依然成立，真正需要重构的是围绕它构建的运行时状态模型。`AndroidScreenAdapt` 把旧方案里的全局宽高缓存、系统重置密度、多窗口互相覆盖以及 Android 14+ 字体缩放穿透统一收口到单个引擎中：计算逻辑留在纯 JVM 核心包，窗口尺寸实时取自当前 `Window`，`fontScale` 锁定与 Compose `LocalDensity` 各走独立的局部隔离路径，退出适配则严格恢复当前 `Activity` 原生快照而不污染 `Application`。
+字节跳动提出的 `DisplayMetrics` 动态适配公式在今天依然成立，真正需要重构的是围绕它构建的运行时状态模型。`AndroidScreenAdapt` 把旧方案里的全局宽高缓存、系统重置密度、多窗口互相覆盖以及 Android 14+ 字体缩放穿透统一收口到一套运行时机制中：计算逻辑留在纯 JVM 核心包，窗口尺寸实时取自当前 `Window`，`fontScale` 锁定与 Compose `LocalDensity` 各走独立的局部隔离路径，退出适配则严格恢复当前 `Activity` 原生快照而不污染 `Application`。
 
 项目支持 Android 6.0（`minSdk 23`）及以上，Kotlin 优先并兼容 Java 调用，完整源码、API 文档与示例工程已开源在 [GitHub 仓库](https://github.com/donglua/AndroidScreenAdapt)（Apache-2.0 许可证，在 `NOTICE` 中致谢原开源项目 [JessYan/AndroidAutoSize](https://github.com/JessYanCoding/AndroidAutoSize)）。
