@@ -7,7 +7,7 @@ tags: [Android, Kotlin, 屏幕适配, 折叠屏, 开源]
 description: "字节跳动当年提出的 DisplayMetrics 屏幕适配公式在直板机时代成了事实标准，但以 AndroidAutoSize 为代表的传统全局缓存实现，在折叠屏、平行视界、分屏与 Android 14+ 非线性字体放大下容易产生密度残留与旋转竞态。AndroidScreenAdapt 保留动态 DisplayMetrics 适配公式，以当前 Window 为唯一事实来源，并结合仅锁 fontScale 的局部 Context 与 Compose LocalDensity 隔离收口多形态适配。"
 ---
 
-在 Android 开发里，基于「字节跳动屏幕适配方案」（最早由今日头条团队分享、后来以 `AndroidAutoSize` 为代表广泛普及）改写 `DisplayMetrics.density` 的做法，已经是大家最熟知的屏幕适配方案：用当前屏幕像素除以设计稿 `dp` 算出目标 `density`，再同步调整 `densityDpi` 和 `scaledDensity`。
+在 Android 开发里，基于「字节跳动屏幕适配方案」（源自字节跳动技术团队 2018 年发表的[《一种极低成本的Android屏幕适配方式》](https://mp.weixin.qq.com/s/d9QCoBP6kV9VSWvVldVVwA)，后来以 `AndroidAutoSize` 为代表广泛普及）改写 `DisplayMetrics.density` 的做法，已经是大家最熟知的屏幕适配方案：用当前屏幕像素除以设计稿 `dp` 算出目标 `density`，再同步调整 `densityDpi` 和 `scaledDensity`。
 
 这套公式本身并没有过时，真正撑不住的是当年实现这套方案时的工程假设——单窗口直板机、进程级静态缓存屏幕宽高、靠 `ContentProvider` 自动初始化，以及认为改了 `scaledDensity` 就能线性控制 `sp`。一旦把应用放到折叠屏展开、华为平行视界、分屏小窗、Android 14+ 非线性字体放大以及 View 与 Jetpack Compose 混排的环境里，旧实现的局限就会集中暴露：横竖屏切换时密度计算与窗口尺寸不同步、配置变更或部分系统行为会重置 `DisplayMetrics`、关闭系统字体缩放后在 Android 14+ 上依然被非线性放大穿透。
 
