@@ -1,55 +1,73 @@
 ---
 layout: post
-title: "JZOfficeAndroid：一个轻量级 Android Office 文档预览库"
+title: "JZOfficeKit（原 JZOfficeAndroid）：轻量级跨平台 Office 文档离线预览库"
 date: 2026-09-22 10:00:00 +0800
-categories: [技术, Android]
-tags: [Android, Rust, Office, 开源]
-description: "JZOfficeAndroid 支持在 Android 应用内离线预览 DOCX、PPTX 和 XLSX，0.3.0 本地 Release 构建的核心 AAR 约 782 KiB。项目以减少加载等待、控制接入包体积为目标，本文介绍其功能、预览效果、接入方式及适用范围。"
+categories: [技术, Android, HarmonyOS, macOS]
+tags: [Android, HarmonyOS, macOS, Rust, Office, 开源]
+description: "JZOfficeKit（原 JZOfficeAndroid）基于同一套 Rust 解析核心，支持在 Android、HarmonyOS NEXT 和 macOS 应用内离线预览 DOCX、PPTX、XLSX 及 CSV/TSV。0.19.0 版本核心产物体积控制在 1.4–2.3 MiB，本文介绍其架构取舍、格式能力、三端接入方式与选型边界。"
 ---
 
-以前在 Android 项目中遇到 Office 文档预览需求，我通常会接入微软的在线预览方案。但实际使用下来，最影响体验的问题是加载慢：点开一份文档后，需要等待内容显示。改成本地预览时，我也希望控制接入成本，尤其是给应用增加的包体积。因此，JZOfficeAndroid 从一开始就有两个目标：减少文档加载等待，同时尽量降低接入带来的包体积增量。
+> 更新说明（2026 年 12 月）：本文最初写于 0.3.0，当时项目名为 JZOfficeAndroid，仅覆盖 Android 端基础预览。截至 **0.19.0**（2026 年 11 月 24 日发布），项目已更名为 **JZOfficeKit**，在同一套 Rust 解析核心之上扩展至 Android、HarmonyOS NEXT 与 macOS，全文内容与接入示例均已按 0.19.0 更新，文章原始链接保持不变。
 
-[JZOfficeAndroid](https://github.com/donglua/JZOfficeAndroid) 就是围绕这两个目标做的一个开源库。它支持 **DOCX、PPTX 和 XLSX 的基础预览**，通过 Android `Uri` 打开文件，在应用内完成解析和显示，不依赖服务器转换、WebView 或已安装的 Office 应用。0.3.0 本地 Release 构建的核心 AAR 约 782 KiB，适合希望控制接入体积、又需要在应用内查看 Office 附件的 Android 项目。
+在客户端里做 Office 文档预览，常见的两条路线各有明显痛点：接入微软在线预览或自建云端转换，点开附件往往要经历上传、转换和等待加载的过程；改用重型商业 SDK 或完整排版引擎，包体积增量和跨平台维护成本又会迅速失控。
 
-它的定位是轻量、离线、只读的内容预览。对于需要精确打印版式、复杂公式计算或编辑能力的产品，还需要选择具备相应能力的方案。
+[JZOfficeKit](https://github.com/donglua/JZOfficeKit) 试图在这两个极端之间给出一个克制的折中方案。它用同一套 Rust 解析核心 `jz-office-core` 统一处理 OOXML（DOCX、PPTX、XLSX）和 CSV / TSV，再由 **Android、HarmonyOS NEXT 和 macOS** 各自用系统原生组件与 Canvas / CoreGraphics 完成排版绘制，不依赖服务端转换、WebView、外部 Office 应用或内置字体。
 
-## 减少打开文档时的等待
+在 0.19.0 中，这种「解析收口在 Rust、绘制留在原生」的分工把单端产物体积控制在 **1.4–2.3 MiB**，同时覆盖了跨端一致的样式继承、图表、浮动图形、全文检索与选区复制。但它的前提也很明确：**定位始终是轻量、离线、只读的内容预览**，并不追求与桌面端 Microsoft Office 逐像素一致；如果业务强依赖精确打印分页、复杂公式求值或文档编辑，仍应选择具备完整办公引擎的方案。
 
-JZOfficeAndroid 采用本地解析和渲染。对于已经保存在设备上、或通过 URI 可以直接读取的文档，应用能够直接打开，不需要再等待在线预览服务返回内容。网络附件则先下载到本地，再交给同一个预览组件显示。
+## 为什么选「Rust 核心 + 原生绘制」
 
-这让预览的加载过程由应用自己管理：文件读取、解析和图片解码在工作线程执行，图片按可见区域加载，页面可以展示加载状态并处理错误。项目希望改善的是从「点开附件」到「看到内容」的体验。
+做跨端文档预览时，常见误判有两种：一是用 WebView 把 Office 转成 HTML 来省事，结果首屏启动、内存占用和表格交互手势难以控制；二是把三端渲染也全部做成自绘引擎，虽然统一了绘制，但包体积、字体栈、无障碍与系统选区交互会立刻变成长期负担。
 
-0.3.0 进一步为 PPTX 引入按需排版，只为可见页和前后相邻页准备文字与绘图布局；图片缓存会保留最近使用的图片，返回时可以复用，减少重复解码。文档仍一次解析成完整的有界模型，按需处理的是页面布局和图片。
+JZOfficeKit 选择把「平台无关的复杂逻辑」下沉到 Rust，把「与系统和手势强相关的绘制与交互」留在各端原生层：
 
-具体打开速度仍取决于文件大小、内容复杂度和设备性能。项目目前没有提供与微软在线预览的统一耗时对照，因此这里介绍的是实现方式和目标；是否达到业务要求，需要用相同文档实测。
+```mermaid
+flowchart LR
+    Core["jz-office-core (Rust)"]
+    Core --> JNI["JNI"]
+    Core --> NAPI["Node-API"]
+    Core --> CABI["C-ABI"]
+    JNI --> Android["Android · viewer / viewer-online"]
+    NAPI --> OHOS["HarmonyOS NEXT · @jzdy/office"]
+    CABI --> macOS["macOS · JZOffice Swift Package"]
+```
 
-## 控制接入包体积，核心 AAR 不到 1 MB
+这种边界划分在演进到三端之后，主要体现在三个具体设计上：
 
-包体积是项目设计时的一项约束。JZOfficeAndroid 聚焦只读的基础预览，不打包字体，将在线下载拆成可选模块；只需要本地预览的应用，可以只引入核心库。这样可以按实际需求选择接入内容，控制新增的包体积。
+**计算下沉，绘制保留原生。** OOXML（基于 ZIP 容器的开放办公文档 XML 格式）里最容易导致三端行为不一致的，是样式继承链、主题色明暗计算、共享图表坐标，以及电子表格的行列偏移和合并区域几何。0.19.0 中，XLSX 的列宽偏移、行高偏移、可见索引与合并单元格矩形（`SheetGeometry`）在 Rust 端一次性预计算，三端直接消费同一份结果；而图片不随 JSON 模型跨 FFI 传递，只传递包内路径，由平台层按可见视口异步解码并通过 LRU 缓存复用（Android 端像素预算约 800 万像素 / 30.5 MiB），避免大文档打开时出现内存尖峰。
 
-截至 2026 年 9 月 22 日，项目当前版本为 **0.3.0**。以下为该版本本地 Release 构建的实际文件大小，CI 发布附件以 [v0.3.0 Release](https://github.com/donglua/JZOfficeAndroid/releases/tag/v0.3.0) 为准：
+**轻量路径与解析缓存复用。** 实际业务里，同一份文档常常会依次经历「列表显示格式和页数 → 生成封面缩略图 → 点开全文预览」三个步骤。如果三步各自从头解析整份文件，等待时间会成倍放大。JZOfficeKit 为此拆出三条路径：无头元数据接口 `OfficeMetadata` 只读取判定格式与页数所需的少量 ZIP 部件；离屏缩略图接口 `OfficeThumbnail` 只走首屏范围解析（PPTX 仅解析首张幻灯片，XLSX 仅解析首个工作表，DOCX 排版到首屏底部即止）；同时底层维护一份按「文件路径 + 大小 + 修改时间」命中的解析缓存，更完整的解析结果可直接复用给缩略图请求，文件被替换后按大小和修改时间自动失效。
 
-| 模块 | AAR 大小 | 用途 |
-| --- | --- | --- |
-| `viewer` | 约 **782 KiB**（800,593 字节） | DOCX、PPTX、XLSX 本地预览 |
-| `viewer-online` | 约 **18.9 KiB**（19,313 字节） | 可选的在线下载与缓存管理 |
-| 两者合计 | 约 **801 KiB**（819,906 字节） | 下载在线文件后在本地预览 |
+**交互模型三端同构。** 文本划词和电子表格区域选择最容易在不同平台上出现边界分叉。项目在 Java、TypeScript 与 Swift 中各自维护零 UI 依赖的纯逻辑模型 `TextSelectionModel` 和 `SheetSelectionModel`，统一处理跨块文本选区、合并单元格不动点闭包扩张（选区碰到任意合并区域即自动扩张至完整范围，避免把合并单元格切开）、冻结窗格四象限命中以及 RFC 4180 转义的 TSV 输出，并由同构断言集合交叉校验。
 
-核心 AAR 已包含 `arm64-v8a` 和 `armeabi-v7a` 两种架构的原生库，不打包字体和 Demo 样例。通过 Maven 依赖接入时，应用项目不需要安装 Rust 或 NDK。
+## 产物体积：从单端 782 KiB 到三端 1.4–2.3 MiB
 
-这里统计的是 AAR 压缩文件大小。接入后的 APK 增量还会受到 ABI 选择、R8 优化和原生库打包方式影响，应以实际应用的构建结果为准。
+0.3.0 时，Android 核心 AAR 约 782 KiB。演进到 0.19.0 后，核心层陆续加入了跨格式共享图表引擎、DOCX 浮动图形与文字环绕、XLSX 工作表绘图与扩展数字格式、CSV/TSV 字符编码识别及全文检索索引，核心体积随之增长，但仍保持在不打包字体与 Demo 样例的克制范围内。
 
-## 三种格式，各自保留常用的浏览能力
+以下为 **0.19.0** Release 构建产物的实测大小（1 KiB = 1024 字节），发布附件以 [v0.19.0 Release](https://github.com/donglua/JZOfficeKit/releases/tag/v0.19.0) 为准：
 
-Word、PPT 和 Excel 的阅读方式不同，项目也为它们保留了不同的显示方式。
+| 平台 | 产物 | 文件大小 | 说明 |
+| --- | --- | --- | --- |
+| Android | `viewer-0.19.0.aar` | **约 1443 KiB** | DOCX / PPTX / XLSX / CSV / TSV 核心预览，含 `arm64-v8a` 与 `armeabi-v7a` |
+| Android | `viewer-online-0.19.0.aar` | **约 22.2 KiB** | 可选的在线下载与缓存模块，配合 `viewer` 使用，零额外网络库依赖 |
+| HarmonyOS NEXT | `jzdy-office-0.19.0.har` | **约 1725 KiB** | 鸿蒙 NEXT 核心预览 HAR（`@jzdy/office`），含 `arm64-v8a` 与 `x86_64` |
+| macOS | `CJZOffice-0.19.0.xcframework.zip` | **约 2.3 MiB** | macOS 原生核心 XCFramework，含 `arm64` 与 `x86_64` 双架构静态库 |
 
-**DOCX 以连续内容流展示。** 可以查看段落、字号和颜色、粗斜体、下划线、行距与缩进，以及图片和基础表格。内容纵向滚动，适合阅读说明文档和文字附件；它不复现 Word 的精确分页，接口返回的页数为 1。
+这里统计的是归档产物大小。接入到具体应用后，实际安装包增量取决于 ABI 过滤策略、R8 或混淆裁剪以及原生库打包方式，评估时应以目标项目的 Release 构建对比为准。通过 Maven Central 或 OHPM 接入预编译产物时，宿主工程不需要安装 Rust 或 NDK。
 
-**PPTX 按幻灯片顺序展示。** 保留页面尺寸和元素位置，支持文字、图片、基础图形、组合变换、简单表格，以及读取文件内缓存数据的基础折线图。可以滚动浏览、缩放和跳转页面；动画、SmartArt 和复杂图表不在当前支持范围内。
+## 四种格式的支持范围与通用交互
 
-**XLSX 以工作表网格展示。** 支持多工作表切换、行列标题、双向滚动、合并单元格、基础样式，以及常见数字、百分比和日期格式。公式显示文件保存时写入的缓存结果，不在设备上重新计算；没有缓存结果时，会显示公式文本并给出提示。
+Word、PPT 和 Excel 的阅读习惯完全不同，JZOfficeKit 为它们保留了各自的浏览形态，同时把缩放、检索和复制做成跨格式的统一体验。
 
-下面是撰文时项目仓库提供的 Android Demo 样例截图。截图来自当前源码 Demo，展示三种格式的预览形式；具体版本和文档的显示效果以实际运行结果为准。点击可查看大图。
+**DOCX 按连续滚动流展示。** 覆盖段落与样式继承、显式字体族与混排脚本回退、字号颜色与粗斜体下划线、行距与缩进、16 种常见自动编号、内嵌与浮动图片、DrawingML 形状和文本框、文字环绕（四周、上下、衬于文字下方、浮于文字上方）、内嵌与浮动图表、支持合并单元格及独立四边边框/底纹/垂直对齐的表格、随内容滚动的页眉页脚，以及连续流静态预览的脚注与尾注。它不复现 Word 的精确分页，`pageCount` 固定为 1；`tight` / `through` 紧密轮廓环绕按外接矩形近似，也不包含数学公式排版。
+
+**PPTX 按幻灯片顺序展示。** 保留页面尺寸与元素位置，支持文本框对齐与已保存的自动缩字（`normAutofit`）、内嵌图片与背景图、26 种预设几何图形（箭头、星形、流程图框、标注气泡等）、自定义路径、虚线描边与连接线箭头端点、线性渐变、嵌套组合变换、含合并单元格的表格、共享 DrawingML 图表（折线、面积、柱状、条形，含堆叠与 3D 扁平化、饼图、环形图、散点图、雷达图、组合图与次坐标轴，支持基础数据标签与图例自适应），以及带缓存绘制的 SmartArt（`diagramDrawing`）和内嵌 OLE 缓存预览图。动画、WordArt 和无缓存绘制的 SmartArt / OLE 不在支持范围内。
+
+**XLSX 按工作表网格展示。** 支持多工作表切换、行列标题、冻结窗格（含视口比例保护与分割线）、合并单元格、行高列宽、对齐/缩进/自动换行与自动缩字、双向平滑滚动与缩放。数值显示覆盖货币、会计格式、单位字面量、千分位缩放逗号、科学计数法、常见自定义日期时间模板及 `t="d"` ISO 8601 日期单元格；公式显示文件保存时写入的缓存值，不在端侧求值。0.18.0 与 0.19.0 进一步补齐了工作表内嵌图表、浮动图片（含裁剪与旋转翻转）、DrawingML 形状、连接线和最多 16 层的组合图形。宏、条件格式、数据透视表、单元格内嵌图（`richData` / `cellimages`）与旧版 VML 批注会被忽略。
+
+**CSV / TSV 复用 XLSX 表格模型。** 0.19.0 新增纯文本表格解析，自动识别 UTF-8（含或不含 BOM）、UTF-16LE/BE（带 BOM）以及 GB18030 / GBK，支持 Excel `sep=<char>` 指令、`,` / `;` / `\t` 分隔符探测与 RFC 4180 引号跨行转义，并直接复用三端表格渲染与区域复制能力。完整解析最多读取 16 MiB 原始文本，超出部分截断并告警。
+
+下面是项目仓库提供的 Android Demo 内置样例截图，用来直观展示三种 OOXML 格式的预览形态；具体文档的实际呈现仍以目标版本和真机实测为准（点击可查看大图）：
 
 <table>
   <thead>
@@ -57,91 +75,169 @@ Word、PPT 和 Excel 的阅读方式不同，项目也为它们保留了不同�
   </thead>
   <tbody>
     <tr>
-      <td><a href="https://raw.githubusercontent.com/donglua/JZOfficeAndroid/06dd459a74caeb70da4d477fd5ec7af0a888ac3c/docs/images/preview-docx.png"><img src="https://raw.githubusercontent.com/donglua/JZOfficeAndroid/06dd459a74caeb70da4d477fd5ec7af0a888ac3c/docs/images/preview-docx.png" alt="JZOfficeAndroid DOCX 预览：文字、图片与表格" width="220" loading="lazy"></a></td>
-      <td><a href="https://raw.githubusercontent.com/donglua/JZOfficeAndroid/06dd459a74caeb70da4d477fd5ec7af0a888ac3c/docs/images/preview-pptx.png"><img src="https://raw.githubusercontent.com/donglua/JZOfficeAndroid/06dd459a74caeb70da4d477fd5ec7af0a888ac3c/docs/images/preview-pptx.png" alt="JZOfficeAndroid PPTX 预览：组合图形与折线图" width="220" loading="lazy"></a></td>
-      <td><a href="https://raw.githubusercontent.com/donglua/JZOfficeAndroid/06dd459a74caeb70da4d477fd5ec7af0a888ac3c/docs/images/preview-xlsx.png"><img src="https://raw.githubusercontent.com/donglua/JZOfficeAndroid/06dd459a74caeb70da4d477fd5ec7af0a888ac3c/docs/images/preview-xlsx.png" alt="JZOfficeAndroid XLSX 预览：单元格样式与工作表标签" width="220" loading="lazy"></a></td>
+      <td><a href="https://raw.githubusercontent.com/donglua/JZOfficeKit/49f9a7b1536d84c8b1ae95513b7503569c07d9bc/docs/images/preview-docx.png"><img src="https://raw.githubusercontent.com/donglua/JZOfficeKit/49f9a7b1536d84c8b1ae95513b7503569c07d9bc/docs/images/preview-docx.png" alt="JZOfficeKit DOCX 预览：文字样式、图片与表格" width="220" loading="lazy"></a></td>
+      <td><a href="https://raw.githubusercontent.com/donglua/JZOfficeKit/49f9a7b1536d84c8b1ae95513b7503569c07d9bc/docs/images/preview-pptx.png"><img src="https://raw.githubusercontent.com/donglua/JZOfficeKit/49f9a7b1536d84c8b1ae95513b7503569c07d9bc/docs/images/preview-pptx.png" alt="JZOfficeKit PPTX 预览：组合图形与图表" width="220" loading="lazy"></a></td>
+      <td><a href="https://raw.githubusercontent.com/donglua/JZOfficeKit/49f9a7b1536d84c8b1ae95513b7503569c07d9bc/docs/images/preview-xlsx.png"><img src="https://raw.githubusercontent.com/donglua/JZOfficeKit/49f9a7b1536d84c8b1ae95513b7503569c07d9bc/docs/images/preview-xlsx.png" alt="JZOfficeKit XLSX 预览：单元格样式、数字格式与工作表标签" width="220" loading="lazy"></a></td>
     </tr>
   </tbody>
 </table>
 
-三种格式共用 `OfficePreviewView` 入口，支持拖动滚动、双指缩放、双击缩放和重置缩放。应用可以监听页码变化，给 PPTX 添加上一页、下一页按钮，也可以通过工作表名称和切表接口给 XLSX 添加标签栏。页码和工作表序号均从 1 开始。
+在基础浏览之外，0.19.0 还补齐了一组应用落地时经常需要重复造轮子的配套能力：
 
-## 本地预览与在线下载按需选择
+- **手势与缩放**：双指捏合 1:1 跟随手指，触及缩放边界后按抵抗曲线让步并在松手时以 220 ms 减速动画回弹；支持双击缩放与代码控制 `setZoom()` / `resetZoom()`。
+- **文本与表格选区复制**：DOCX / PPTX 支持长按选词、拖拽手柄扩选与浮动复制气泡；XLSX 支持选中单元格或矩形区域、冻结窗格四象限高亮与行列标头同步高亮，导出标准 TSV（自动跳过隐藏行列、处理合并单元格与引号转义），可直接粘贴至 Excel、WPS 或飞书表格。三端统一暴露 `selectAll`、`clearSelection`、`hasSelection`、`getSelectedText` 与 `copySelection`。
+- **全文检索与标准组件**：底层按需延迟构建全文检索索引，三端均支持关键词检索与命中跳转，Android 与 HarmonyOS NEXT 提供可直接挂载的 `OfficeSearchBar`；多工作表切换提供 `OfficeSheetTabs`（非表格文档自动隐藏）；Android 与 HarmonyOS NEXT 同时支持读屏无障碍。
 
-只需要打开本地附件时，使用 `viewer` 即可。它接受应用有权读取的 `content://` 和 `file://` URI，适合接入系统文件选择器或其他应用交过来的文件。宿主负责取得读取权限，不需要把 `content://` 强行转换为文件系统中的真实路径。
+## 三端快速接入（0.19.0）
 
-如果文件来自网络，可以增加 `viewer-online`。它支持文件直链、签名 URL、自定义请求头、下载进度、取消和缓存清理，也允许替换下载器，接入应用已有的网络能力。默认实现使用 `HttpURLConnection`，不额外引入网络库。
+下面给出 0.19.0 在三个平台的最小接入方式，具体完整 Demo 分别位于仓库的 `demo/`、`demo-ohos/` 与 `viewer-macos/`。
 
-在线预览的过程是「下载完成 → 本地解析 → 显示文档」。文档渲染仍在设备上完成，不需要额外的云端 Office 转换服务；当前不支持边下载边看、断点续传或持久离线缓存。
+### Android（API 23+）
 
-## 接入一个预览页面
-
-最低支持 Android 6.0（API 23）。0.3.0 使用新的 Maven groupId `io.github.donglua.office`。以下为该版本的依赖坐标，Maven Central 对应产物可获取后，在项目仓库配置中启用 `mavenCentral()` 即可接入。本地预览使用：
-
-```kotlin
-dependencies {
-    implementation("io.github.donglua.office:viewer:0.3.0")
-}
-```
-
-需要在线预览时，改为依赖在线模块即可。它会传递依赖同版本的 `viewer`，本地预览接口也可以直接使用：
+在启用 `mavenCentral()` 后按需添加依赖。仅本地预览引入 `viewer`；需要在线 URL 下载预览时引入 `viewer-online`（它会自动传递依赖同版本 `viewer`）：
 
 ```kotlin
 dependencies {
-    implementation("io.github.donglua.office:viewer-online:0.3.0")
+    // 仅本地文档预览
+    implementation("io.github.donglua.office:viewer:0.19.0")
+
+    // 包含在线下载与缓存 + 本地预览
+    implementation("io.github.donglua.office:viewer-online:0.19.0")
 }
 ```
 
-下面是依据项目 README 整理的接入片段，省略文件选择器和页面容器的创建。`container` 是已有的 `ViewGroup`，`uri` 是已取得读取权限的文档 URI；在主线程执行：
+如果此前接入过 0.3.0 或更早版本，注意 groupId 为 `io.github.donglua.office`，Java 包名 `cn.jingzhuan.lib.office` 保持不变。
+
+本地预览直接接收应用有权读取的 `content://` 或 `file://` URI，不需要把 `content://` 转成真实文件路径。UI 方法在主线程调用，解析与图片解码在后台线程执行：
 
 ```kotlin
-import android.util.Log
-import android.widget.Toast
+import cn.jingzhuan.lib.office.OfficeMetadata
 import cn.jingzhuan.lib.office.OfficePreviewView
+import cn.jingzhuan.lib.office.OfficeThumbnail
+import cn.jingzhuan.lib.office.widget.OfficeSheetTabs
 
-val preview = OfficePreviewView(container.context)
+val preview = OfficePreviewView(context)
+val sheetTabs = OfficeSheetTabs(context).apply { attachTo(preview) }
 container.addView(preview)
+container.addView(sheetTabs)
 
 preview.open(uri, object : OfficePreviewView.Listener {
     override fun onLoaded(info: OfficePreviewView.Info) {
-        Log.d("OfficePreview", "${info.format}: ${info.pageCount}")
-        // info.warnings 为预览提示，info.sheetNames 为 XLSX 表名。
+        // info.format、info.pageCount、info.warnings、info.sheetNames
     }
 
     override fun onError(error: Exception) {
-        Toast.makeText(
-            preview.context,
-            error.message ?: "文档预览出现错误",
-            Toast.LENGTH_SHORT
-        ).show()
+        showError(error.message)
     }
 })
+
+// 文档列表页可直接无头读取元数据或离屏生成封面，无需创建 PreviewView
+OfficeMetadata.readAsync(context, uri, metadataCallback)
+OfficeThumbnail.load(context, uri, 300, 300, thumbnailCallback)
 ```
 
-`onLoaded` 表示文档模型已经可用，图片会按可见区域继续加载。后续某张图片解码失败时，仍可能收到 `onError`，其他内容可以继续浏览。`Info.warnings` 可用于提示已识别的简化内容，但不表示做过完整的 Office 兼容性检查。
+在 `Activity.onDestroy()` 或 `Fragment.onDestroyView()` 中应调用 `preview.clear()`，释放图片缓存并清理临时文件。如果文档来自网络，`viewer-online` 提供的 `RemoteOfficeLoader` 会把文件下载至应用私有缓存目录（`cacheDir/office-preview/`）再交给 `OfficePreviewView` 渲染，默认基于 `HttpURLConnection`（支持替换为自定义 `RemoteOfficeDownloader`），跨源重定向会自动剥离自定义请求头并禁止 HTTPS 降级至 HTTP；当前不支持边下边看或断点续传。
 
-页面销毁时，在 Activity 的 `onDestroy()` 或 Fragment 的 `onDestroyView()` 中调用 `preview.clear()`，释放文档和图片引用。`open()`、`clear()`、跳页和缩放设置都在主线程调用，回调也回到主线程。
+### HarmonyOS NEXT（API 12+）
 
-从 0.2.0 升级时，需要同时更新 groupId 和版本号，artifactId 与 Java 包名保持不变。发布状态、源码模块及本地 AAR 接入方式见 [README](https://github.com/donglua/JZOfficeAndroid#android-接入)。
+鸿蒙端包名为 `@jzdy/office`，通过 OHPM 安装：
 
-## Rust 负责解析，Android 负责显示
+```shell
+ohpm install @jzdy/office
+```
 
-项目的实现分成两部分：Rust 核心解析 Office 文件，Android 层使用原生 Canvas 绘制内容。
+向 `OfficePreviewView` 传入应用沙箱内的文档绝对路径，通过 `OfficePreviewController` 控制跳页、切换工作表和缩放，并可组合 `OfficeSheetTabs`、`readOfficeMetadata` 与 `renderOfficeThumbnail`：
 
-DOCX、PPTX 和 XLSX 属于 OOXML 格式，文档的文字、样式、图片和部件关系组织在 ZIP 容器中。`jz-office-core` 读取这些内容，转换为平台无关的文档模型；`viewer` 接收模型，完成文字排版、图片解码、绘制和手势交互。
+```typescript
+import {
+  OfficePreviewController,
+  OfficePreviewInfo,
+  OfficePreviewView,
+  OfficeSheetTabs,
+  readOfficeMetadata,
+  renderOfficeThumbnail
+} from '@jzdy/office';
 
-每次打开文档，通过一次 JNI 解析调用传递整份有界模型，图片只传包内路径，不放进 JSON。后续滚动和缩放在 Android 层处理，不需要反复跨 JNI 请求。这种分工保留了原生 View 的接入方式，也让解析核心可以独立测试。
+@Entry
+@Component
+struct PreviewPage {
+  @State filePath: string = '';
+  private controller: OfficePreviewController = new OfficePreviewController();
 
-源码中，`core/` 是解析核心，`viewer/` 是 Android 预览库，`viewer-online/` 是可选下载模块，`demo/` 则提供内置样例、文件选择器和在线预览入口。只使用发布的 AAR 时，不需要了解这些内部细节。
+  build() {
+    Column() {
+      OfficePreviewView({
+        filePath: this.filePath,
+        controller: this.controller,
+        onLoaded: (info: OfficePreviewInfo) => {
+          console.info(`Loaded ${info.format}, pages: ${info.pageCount}`);
+        },
+        onError: (error: Error) => {
+          console.error(`Preview error: ${error.message}`);
+        }
+      })
+        .layoutWeight(1)
+        .width('100%')
 
-## 使用前确认支持范围
+      OfficeSheetTabs({ controller: this.controller })
+    }
+    .width('100%')
+    .height('100%')
+  }
+}
 
-项目适合应用内附件阅读、简单报告展示，以及离线浏览常见 Office 内容。接入前需要确认几个边界：
+// 无头元数据读取与离屏缩略图（PixelMap 使用完毕后需调用 release()）
+// const meta = await readOfficeMetadata(filePath);
+// const pixelMap = await renderOfficeThumbnail(filePath, 240, 320);
+```
 
-- **仅支持新格式。** 当前不支持旧版 `.doc`、`.ppt`、`.xls`，也不支持加密文档和编辑。旧文件需要先转换格式，仅修改扩展名无效。
-- **以内容可读为目标。** 使用系统字体，换行和版式可能与 Microsoft Office 不同；DOCX 精确分页、PPT 动画、Excel 公式计算等能力不在范围内。
-- **有文件与资源限制。** 输入文件上限为 128 MiB，XML、页数、单元格和图片另有各自预算。文件大小低于上限，并不保证一定能够打开。
+### macOS（macOS 14.0+）
 
-评估时，可以先运行 Demo 查看三种内置样例，再换成实际业务中常见的文档，检查正文、表格、图片、翻页和缩放是否满足阅读要求。同时记录从打开到首屏可读的耗时，并在相同构建配置下比较接入前后的 APK 大小，确认加载体验和包体积都符合项目要求。对合同精确版式、复杂报表或大型演示文稿，应直接用相应文件验证，不能只根据扩展名判断兼容性。
+macOS 端位于 `viewer-macos`，以 Swift Package `JZOffice` 提供与移动端对称的组件接口。在源码仓库中运行 `./scripts/build-macos.sh` 可自动构建通用二进制 `CJZOffice.xcframework` 并运行测试，也可在 `viewer-macos` 目录下执行 `swift run JZOfficeMacDemo` 启动演示应用：
 
-JZOfficeAndroid 采用 **Apache License 2.0** 开源。项目源码、Demo 和完整能力说明见 [GitHub 仓库](https://github.com/donglua/JZOfficeAndroid)，版本说明与附件发布状态见 [Releases](https://github.com/donglua/JZOfficeAndroid/releases)。
+```swift
+import SwiftUI
+import JZOffice
+
+struct DocumentPreviewScreen: View {
+    let fileURL: URL
+    @StateObject private var controller = OfficePreviewController()
+
+    var body: some View {
+        VStack(spacing: 0) {
+            OfficePreviewView(
+                fileURL: fileURL,
+                controller: controller,
+                onLoaded: { info in
+                    print("Loaded \(info.format), pages: \(info.pageCount)")
+                },
+                onError: { error in
+                    print("Preview error: \(error.localizedDescription)")
+                }
+            )
+            OfficeSheetTabs(controller: controller)
+        }
+    }
+}
+
+// 无头元数据与离屏缩略图
+// let meta = try await OfficeMetadata.readAsync(from: fileURL)
+// let thumbnail = try await OfficeThumbnail.renderAsync(from: fileURL, maxSize: CGSize(width: 240, height: 320))
+```
+
+## 选型前必须核对的边界与检查清单
+
+任何轻量级离线解析库都无法回避取舍。把 JZOfficeKit 放进生产项目前，先核对以下硬边界，出现不满足项应直接停下并改选其他方案：
+
+1. **格式与加密边界**：不支持旧版二进制 `.doc`、`.ppt`、`.xls`（仅改后缀无效），不支持加密文档、ZIP64/分卷压缩包，也不提供文档编辑能力。
+2. **版式与计算边界**：使用系统字体，换行与版式可能与桌面端 Microsoft Office 存在差异；DOCX 不保证精确分页，PPTX 不支持动画，XLSX 不执行公式计算。如果业务核心诉求是合同精确打印版式或动态公式重算，本库不适用。
+3. **资源与安全预算**：为防止 Zip 炸弹或畸形文档拖垮内存，核心层设置了明确阈值——单文件上限 **128 MiB**，ZIP 累计解压预算 **256 MiB / 4,096 条目**，单 XML 上限 **4 MiB / 60,000 节点 / 64 层嵌套**；DOCX 文本上限 **8 MiB**、表格上限 **5,000** 单元格；PPTX 最多 **100 页**、单图表最多 **8 系列 / 4,096 数据点**；XLSX 最多 **32 张表**、单表 **10,000 行 × 256 列**、全表 **50,000** 存储单元格与 **5,000** 个绘制元素；CSV / TSV 原始文本上限 **16 MiB**；单图压缩数据上限 **16 MiB**、最长边 **4,096 px**。文件小于 128 MiB 并不保证一定能完整打开，被跳过的特性或截断会通过 `Info.warnings` 上报。
+
+决定接入前，建议按下面四步用业务真实样本做一次最小验证，而不是只看扩展名或 Demo 截图：
+
+- 抽取业务里最常见和最复杂的真实文档（特别是合同、财务报表与多页汇报 PPT），用对应平台的 Demo 实际打开；
+- 检查 `Info.warnings` 中是否出现业务无法接受的省略项（例如无缓存值的公式、条件格式、未缓存的 SmartArt）；
+- 在真机上记录从调用打开到首屏可读的耗时，并验证表格滚动、缩放、搜索与复制粘贴到外部表格应用的结果；
+- 在相同的 Release 构建与 ABI 配置下，对比接入前后的安装包体积增量，确认落在项目预算内。
+
+JZOfficeKit 采用 **Apache License 2.0** 开源。源码与各端 Demo 见 [GitHub 仓库](https://github.com/donglua/JZOfficeKit)，0.19.0 完整变更记录见 [CHANGELOG](https://github.com/donglua/JZOfficeKit/blob/v0.19.0/CHANGELOG.md)，预编译产物见 [v0.19.0 Release](https://github.com/donglua/JZOfficeKit/releases/tag/v0.19.0) 与 [Maven Central](https://central.sonatype.com/artifact/io.github.donglua.office/viewer/0.19.0)。
