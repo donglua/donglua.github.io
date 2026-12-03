@@ -1,13 +1,13 @@
 ---
 layout: post
-title: "JZOfficeKit（原 JZOfficeAndroid）：轻量级跨平台 Office 文档离线预览库"
+title: "JZOfficeKit：轻量级跨平台 Office 文档离线预览库"
 date: 2026-09-22 10:00:00 +0800
 categories: [技术, Android, HarmonyOS, macOS]
 tags: [Android, HarmonyOS, macOS, Rust, Office, 开源]
-description: "JZOfficeKit（原 JZOfficeAndroid）基于同一套 Rust 解析核心，支持在 Android、HarmonyOS NEXT 和 macOS 应用内离线预览 DOCX、PPTX、XLSX 及 CSV/TSV。0.19.0 版本核心产物体积控制在 1.4–2.3 MiB，本文介绍其架构取舍、格式能力、三端接入方式与选型边界。"
+description: "JZOfficeKit 基于同一套 Rust 解析核心，支持在 Android、HarmonyOS NEXT 和 macOS 应用内离线预览 DOCX、PPTX、XLSX 及 CSV/TSV。0.19.0 版本核心产物体积控制在 1.4–2.3 MiB，本文介绍其架构取舍、格式能力、三端接入方式与选型边界。"
 ---
 
-> 更新说明（2026 年 12 月）：本文最初写于 0.3.0，当时项目名为 JZOfficeAndroid，仅覆盖 Android 端基础预览。截至 **0.19.0**（2026 年 11 月 24 日发布），项目已更名为 **JZOfficeKit**，在同一套 Rust 解析核心之上扩展至 Android、HarmonyOS NEXT 与 macOS，全文内容与接入示例均已按 0.19.0 更新，文章原始链接保持不变。
+> 更新说明（2026 年 12 月）：本文最初写于 0.3.0，仅覆盖 Android 端基础预览。截至 **0.19.0**（2026 年 11 月 24 日发布），JZOfficeKit 已在同一套 Rust 解析核心之上扩展至 Android、HarmonyOS NEXT 与 macOS，全文内容与接入示例均已按 0.19.0 更新，文章原始链接保持不变。
 
 在客户端里做 Office 文档预览，常见的两条路线各有明显痛点：接入微软在线预览或自建云端转换，点开附件往往要经历上传、转换和等待加载的过程；改用重型商业 SDK 或完整排版引擎，包体积增量和跨平台维护成本又会迅速失控。
 
