@@ -1,0 +1,102 @@
+<!-- 图片弹出查看（lightbox）：点击正文图片在当前页放大，Esc / 点击背景 / 关闭按钮退出 -->
+<style>
+  .post-content img { cursor: zoom-in; }
+  .lightbox-overlay {
+    position: fixed; inset: 0; z-index: 1000;
+    display: none; align-items: center; justify-content: center;
+    background: rgba(0, 0, 0, 0.88);
+    padding: 24px; box-sizing: border-box;
+  }
+  .lightbox-overlay.open { display: flex; }
+  .lightbox-figure {
+    margin: 0; max-width: 96vw; max-height: 94vh;
+    display: flex; flex-direction: column; align-items: center; gap: 10px;
+  }
+  .lightbox-figure img {
+    max-width: 96vw; max-height: calc(94vh - 40px);
+    width: auto; height: auto; object-fit: contain;
+    border-radius: 4px; cursor: zoom-out;
+    box-shadow: 0 8px 40px rgba(0, 0, 0, 0.6);
+  }
+  .lightbox-caption {
+    color: #ddd; font-size: 14px; line-height: 1.5;
+    text-align: center; max-width: 90vw;
+  }
+  .lightbox-close {
+    position: absolute; top: 14px; right: 18px;
+    width: 40px; height: 40px; border: 0; border-radius: 50%;
+    background: rgba(255, 255, 255, 0.14); color: #fff;
+    font-size: 22px; line-height: 1; cursor: pointer;
+  }
+  .lightbox-close:hover, .lightbox-close:focus-visible {
+    background: rgba(255, 255, 255, 0.3); outline: none;
+  }
+  @media (max-width: 600px) {
+    .lightbox-overlay { padding: 10px; }
+    .lightbox-figure img { max-width: 98vw; max-height: calc(96vh - 40px); }
+  }
+</style>
+<div class="lightbox-overlay" id="lightbox" role="dialog" aria-modal="true" aria-label="图片查看" hidden>
+  <button class="lightbox-close" type="button" aria-label="关闭">&times;</button>
+  <figure class="lightbox-figure">
+    <img alt="">
+    <figcaption class="lightbox-caption"></figcaption>
+  </figure>
+</div>
+<script>
+(function () {
+  var overlay = document.getElementById('lightbox');
+  if (!overlay) return;
+  var bigImg = overlay.querySelector('img');
+  var caption = overlay.querySelector('.lightbox-caption');
+  var closeBtn = overlay.querySelector('.lightbox-close');
+  var lastFocus = null;
+  var IMAGE_RE = /\.(png|jpe?g|gif|webp|svg|avif|bmp)(\?[^#]*)?(#.*)?$/i;
+
+  function open(src, alt) {
+    lastFocus = document.activeElement;
+    bigImg.src = src;
+    bigImg.alt = alt || '';
+    caption.textContent = alt || '';
+    caption.style.display = alt ? '' : 'none';
+    overlay.hidden = false;
+    overlay.classList.add('open');
+    document.body.style.overflow = 'hidden';
+    closeBtn.focus();
+  }
+
+  function close() {
+    overlay.classList.remove('open');
+    overlay.hidden = true;
+    bigImg.removeAttribute('src');
+    document.body.style.overflow = '';
+    if (lastFocus && lastFocus.focus) lastFocus.focus();
+  }
+
+  // 拦截正文图片点击：裸图片直接弹出；被链接包裹时仅当链接指向图片文件才拦截，
+  // 指向普通页面的链接保持原有跳转行为。
+  document.addEventListener('click', function (event) {
+    var img = event.target.closest ? event.target.closest('.post-content img') : null;
+    if (!img) return;
+    var link = img.closest('a');
+    var src = img.currentSrc || img.src;
+    if (link) {
+      var href = link.getAttribute('href') || '';
+      if (!IMAGE_RE.test(href)) return;
+      src = link.href;
+    }
+    event.preventDefault();
+    var figure = img.closest('figure');
+    var figcaption = figure ? figure.querySelector('figcaption') : null;
+    open(src, (figcaption && figcaption.textContent.trim()) || img.alt);
+  });
+
+  overlay.addEventListener('click', function (event) {
+    if (event.target === overlay || event.target === bigImg || event.target === closeBtn) close();
+  });
+
+  document.addEventListener('keydown', function (event) {
+    if (event.key === 'Escape' && overlay.classList.contains('open')) close();
+  });
+})();
+</script>
