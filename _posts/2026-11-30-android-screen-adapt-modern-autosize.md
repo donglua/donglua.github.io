@@ -137,7 +137,7 @@ class ComposePageActivity : ComponentActivity(), NoAdapt {
 
 ### 折叠屏、阔折叠与平行视界的策略分档
 
-当应用运行在折叠屏、阔折叠、平板或平行视界设备时，单靠全局 `Width(375f)` 会出现两类典型失效：矮胖外屏高度被压扁，以及高 PPI 阔折叠内屏因短边超过 `1500px` 而误落入平板档导致字号骤降。在 `strategy` 回调执行前，`ScreenAdapt` 已经刷新好当前窗口信息，策略中可以直接读取 `ScreenAdapt.getWindowInfo(activity)`、`ScreenAdapt.getNativeDensity(activity)` 以及不会被本库改写的原生 `smallestScreenWidthDp` 来做分档：
+当应用运行在折叠屏、阔折叠、平板或平行视界设备时，单靠全局 `Width(375f)` 会出现三类典型失效：矮胖外屏高度被压扁，高 PPI 阔折叠内屏因短边超过 `1500px` 而误落入平板档导致字号骤降，以及高分屏设备上写死设计宽让目标 `density` 冲过原生、把页面整体放大并压扁纵向空间（下文策略分档的第 2、4 档已对此做封顶处理）。在 `strategy` 回调执行前，`ScreenAdapt` 已经刷新好当前窗口信息，策略中可以直接读取 `ScreenAdapt.getWindowInfo(activity)`、`ScreenAdapt.getNativeDensity(activity)` 以及不会被本库改写的原生 `smallestScreenWidthDp` 来做分档：
 
 ```kotlin
 ScreenAdapt.init(this) {
@@ -169,20 +169,20 @@ ScreenAdapt.init(this) {
             !isSubWindow && w > 1500 && ratio in 0.85f..1.15f ->
                 AdaptDirective.Width(750f)
 
-            // 2. 平板 / 三折叠全屏（排除平行视界与小窗）：走 750dp 或直接返回 AdaptDirective.Native
+            // 2. 平板 / 三折叠全屏（排除平行视界与小窗）：750dp 起步并封顶密度，或直接返回 AdaptDirective.Native
             !isSubWindow && (
                 (isTabletDevice && shortPx >= 1500) ||
                     (shortPx >= 1500 && nativeDensity in 0.1f..2.5f) ||
                     shortPx >= 2000
-                ) -> AdaptDirective.ShortSide(750f, useRealDisplay = false)
+                ) -> AdaptDirective.ShortSide(750f, useRealDisplay = false, maxDensityScale = 1.1f)
 
             // 3. 高密阔折叠内屏展开态：按短边 600dp，避免误落入平板档导致字号骤缩
             !isSubWindow && shortPx >= 1500 ->
                 AdaptDirective.ShortSide(600f, useRealDisplay = false)
 
-            // 4. 平行视界、分屏与自由小窗：固定按当前窗口短边 375dp 适配（不触发短屏保护）
+            // 4. 平行视界、分屏与自由小窗：以当前窗口短边 375dp 为下限适配（不触发短屏保护），同样封顶密度
             isSubWindow ->
-                AdaptDirective.ShortSide(375f, useRealDisplay = false)
+                AdaptDirective.ShortSide(375f, useRealDisplay = false, maxDensityScale = 1.1f)
 
             // 5. 直板手机与阔折叠小外屏：375dp 基准 + 短屏保护（最高放宽至 420dp）
             else -> {
@@ -203,8 +203,16 @@ ScreenAdapt.init(this) {
 
 另外，策略优先级从高到低依次为：`cancelTargets > customTargets > NoAdapt > AdaptTarget > AdaptStrategy > 全局默认`。当 `customFragment` 开启时，`ScreenAdapt` 还会自动监听 AndroidX `Fragment` 生命周期，支持 `Fragment` 级别的 `AdaptTarget` 或 `NoAdapt` 覆盖，并在其销毁后恢复宿主 `Activity` 的配置。
 
+### 写死设计宽的另一类失效：目标密度冲过原生
+
+分档里写死的设计宽（平板 `750dp`、子窗口 `375dp`）都有一个隐含前提：它们是按某个像素尺度标定的。`750dp` 对应的其实是短边约 `1600px`、原生 `density` 约 `2.1` 的平板——`1600 / 750 ≈ 2.13`，与原生基本一致；可一旦换成短边 `2136px` 的 `3200×2136` 平板，`2136 / 750 = 2.85`，已经是原生 `2.16` 的 `1.32` 倍，整个页面被等比放大。子窗口档更严重：这类平板被系统塞进居中兼容窗时窗口宽约 `1400px`，按 `375dp` 算出的 `density` 高达 `3.73`，是原生的 `1.73` 倍；窗口的 dp 高度同时从原生下的约 `949dp` 掉到 `549dp`，低于页面按 `667dp` 设计的高度——固定高度的模块先把弹性区域（图表、列表）压扁，再往上裁切内容。
+
+修法是给目标 `density` 加一个相对原生的上限，而不是继续调设计宽常量：**目标 density 不超过原生 density 的 1.1 倍**。库里有两种等价用法：`ShortSide` 的 `maxDensityScale` 参数（默认 `0f` 表示不封顶；大于 `0` 时计算器在得出原始目标密度后取 `min(原始值, 原生 × 倍率)`），以及供策略自行计算设计宽时使用的 `AdaptCalculator.capDesignSizeDp(basePx, minDesignDp, nativeDensity, maxDensityScale)`，即 `max(下限, basePx / (原生 × 倍率))`。
+
+封顶只收走过冲的部分：算出的倍率在 `1.1` 以内的设备，行为与之前完全一致（手机自由小窗与窄分屏仍是 `375dp`，原本就在 `1.1` 倍以内的平板仍是 `750dp`）；超出的才被拉回。上面那台 `3200×2136` 平板，全屏 `density` 从 `2.85` 回到 `2.38`，居中兼容窗的可用高度从 `549dp` 回到约 `863dp`；而且同一设备的全屏与兼容窗两种状态，`density` 收敛到同一个值，窗口形态切换时不再跨档跳变。该能力已合入主线，随下一版本发布。
+
 ## 总结
 
-字节跳动提出的 `DisplayMetrics` 动态适配公式在今天依然成立，真正需要重构的是围绕它构建的运行时状态模型。`AndroidScreenAdapt` 把旧方案里的全局宽高缓存、系统重置密度、多窗口互相覆盖以及 Android 14+ 字体缩放穿透统一收口到一套运行时机制中：计算逻辑留在纯 JVM 核心包，窗口尺寸实时取自当前 `Window`，`fontScale` 锁定与 Compose `LocalDensity` 各走独立的局部隔离路径，退出适配则严格恢复当前 `Activity` 原生快照而不污染 `Application`。
+字节跳动提出的 `DisplayMetrics` 动态适配公式在今天依然成立，真正需要重构的是围绕它构建的运行时状态模型。`AndroidScreenAdapt` 把旧方案里的全局宽高缓存、系统重置密度、多窗口互相覆盖、目标密度过冲以及 Android 14+ 字体缩放穿透统一收口到一套运行时机制中：计算逻辑留在纯 JVM 核心包，窗口尺寸实时取自当前 `Window`，`fontScale` 锁定与 Compose `LocalDensity` 各走独立的局部隔离路径，退出适配则严格恢复当前 `Activity` 原生快照而不污染 `Application`。
 
 项目支持 Android 6.0（`minSdk 23`）及以上，Kotlin 优先并兼容 Java 调用，完整源码、API 文档与示例工程已开源在 [GitHub 仓库](https://github.com/donglua/AndroidScreenAdapt)（Apache-2.0 许可证，在 `NOTICE` 中致谢原开源项目 [JessYan/AndroidAutoSize](https://github.com/JessYanCoding/AndroidAutoSize)）。
